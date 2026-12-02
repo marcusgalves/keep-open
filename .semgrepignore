@@ -1,0 +1,9 @@
+# Build output & SwiftPM caches
+build/
+.build/
+.swiftpm/
+
+# Local agent, worktree, and OS directories
+.maestri/
+.claude/
+.DS_Store
