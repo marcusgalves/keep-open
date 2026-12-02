@@ -1,0 +1,18 @@
+# 0001 — On-disk bundle metadata reading, dual identity matching, and bundle ID self-healing
+
+Keep Open reads app metadata directly from `Contents/Info.plist` on disk via `BundleInfo.read(at:)` (`Sources/KeepOpen/MonitoredApp.swift`), matches running apps by either bundle identifier or standardized bundle path in `Monitor.matchesIdentity(_:bundleIDs:bundlePaths:)` and `Monitor.isRunning(_:bundleIDs:bundlePaths:processNames:)` (`Sources/KeepOpen/Monitor.swift`), and self-heals stale stored bundle identifiers in `Monitor.healBundleIdentifiers()` before any relaunch decision in `Monitor.sweep()`.
+
+Foundation's `Bundle(url:)` caches bundle instances per path for the lifetime of the Keep Open process, so after an in-place app update changes `CFBundleIdentifier` (for example, an update that migrates a bundle ID), a long-running Keep Open would keep reading the old identifier even if the user removed and re-added the app. Reading `Contents/Info.plist` with `Data(contentsOf:)` and `PropertyListSerialization.propertyList(from:format:)`, pairing ID-or-path matching with `MonitoredApp.normalizedPath(_:)`, and running `Monitor.healBundleIdentifiers()` at the top of `Monitor.sweep()` ensures a running updated app is immediately recognized by path and its persisted `MonitoredApp.bundleIdentifier` is updated without triggering a spurious relaunch.
+
+## Considered Options
+
+- **Rely on `Bundle(url:)` and match strictly by `bundleIdentifier`**: Rejected because Foundation's process-lifetime cache hides on-disk `Contents/Info.plist` updates until Keep Open restarts, causing repeated background launches of an already-running app whose bundle ID changed.
+- **Use path-only matching and drop `bundleIdentifier`**: Rejected because `MonitoredApp.resolvedURL` uses `NSWorkspace.shared.urlForApplication(withBundleIdentifier:)` as its Launch Services fallback when an app bundle moves on disk, and `AddAppMenu` / `AppStore.add(urls:)` deduplicate across paths by `bundleIdentifier`.
+- **Self-heal inside `Monitor.refreshStatus()`**: Rejected because `Monitor.refreshStatus()` fires on every `NSWorkspace.didLaunchApplicationNotification` and `NSWorkspace.didTerminateApplicationNotification`; isolating disk reads and persistence to `Monitor.healBundleIdentifiers()` inside `Monitor.sweep()`, guarded by `AppStore.setBundleIdentifier(_:for:)`, avoids unnecessary disk I/O and guarantees `AppStore.onChange` never loops.
+
+## Consequences
+
+- `MonitoredApp.init(url:)` (`Sources/KeepOpen/MonitoredApp.swift`) and `Monitor.healBundleIdentifiers()` (`Sources/KeepOpen/Monitor.swift`) must never switch back to `Bundle(url:)` for reading target app metadata.
+- `Monitor.healBundleIdentifiers()` must execute before `Monitor.refreshStatus()` and the `!store.running.contains(app.id)` launch loop inside `Monitor.sweep()`, and must persist only when `BundleInfo.read(at:)` yields a non-nil `bundleIdentifier` that differs from the stored value so `AppStore.setBundleIdentifier(_:for:)` (`Sources/KeepOpen/AppStore.swift`) does not re-trigger `store.onChange`.
+- When `MonitoredApp.watchedProcessName` is set (`Sources/KeepOpen/MonitoredApp.swift`), `Monitor.isRunning(_:bundleIDs:bundlePaths:processNames:)` continues to check `ProcessScanner.executableNames()` (`Sources/KeepOpen/ProcessScanner.swift`) instead of bundle ID or path, while `Monitor.handleTermination(bundleID:url:)` still uses `Monitor.matchesIdentity(_:bundleIDs:bundlePaths:)` to schedule `relaunchDelay` (`10` seconds) sweeps on app termination.
+- `AppStore.add(urls:)` (`Sources/KeepOpen/AppStore.swift`) refreshes `bundleIdentifier` in place when an added URL matches an existing entry's `MonitoredApp.normalizedPath(_:)`, while preserving `processName` and `isEnabled`.
