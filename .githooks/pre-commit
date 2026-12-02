@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! command -v betterleaks >/dev/null 2>&1; then
+  echo "betterleaks not found; install with: brew install betterleaks" >&2
+  exit 1
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+BASELINE="$ROOT/.betterleaks-baseline.json"
+ARGS=(git --staged --no-banner --redact)
+if [[ -f "$BASELINE" ]]; then
+  ARGS+=(--baseline-path "$BASELINE")
+fi
+
+exec betterleaks "${ARGS[@]}" "$ROOT"
